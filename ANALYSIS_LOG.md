@@ -4,6 +4,32 @@ Running notes on the lottery-redesign analysis. Newest entry first.
 
 ---
 
+## 2026-12-03 (3) — 2026 race results added to the panel
+
+Closes the "data gap" from the 2026-12-03 entry. The lottery site's
+`getOfficialDrawing?lottery_id=2026-high-lonesome-100&withRunners=true`
+now carries each runner's `results` list (race_id, year, result
+finished/dnf, finish_time), including 2026. Checked against the panel
+first: for 2026 applicants, the backend's 2021-2025 starts agree with the
+panel's `ran` for every runner-year (28/35/47/87/135 rows, 0
+disagreements). All 240 people who started in 2026 (173 finished, 67 DNF)
+are in the panel's 2026 rows. Only `ran`/`result` for those 240 rows
+changed; no other fields were copied. (Public alternative for
+cross-checking: opensplittime.org's 2026-high-lonesome-100 event.)
+
+2026 starters by status:
+
+| | drawn | pre-select | waitlist call-ups |
+|---|---|---|---|
+| Men | 71 of 96 (74%) | 19 of 29 | 26 |
+| Women | 95 of 114 (83%) | 9 of 11 | 20 |
+
+Men's drawn no-show rate (26%) is above the ~20% norm, and women's
+call-ups (20) are below the usual ~28. Nothing in the repo uses 2026 `ran`
+yet: `cohort_sim.R` and the app's finish reconstruction read only years
+before 2026. The app's volunteer reset will use it once real 2027
+applicant data is loaded.
+
 ## 2026-12-03 (2) — Dashboard: lottery spots, volunteer resets, Caleb defaults
 
 **Nm/Nw had silently become total race spots.** Garret's intent was
@@ -108,7 +134,7 @@ the email): shift categories, trailwork hours, volunteering across all
 Freestone events, and last-application year for the dormancy reset. None
 are in today's export.
 
-**Data gap found:** `lottery_panel.csv` has `ran = FALSE` for every 2026
+**Data gap found (filled in 2026-12-03 (3)):** `lottery_panel.csv` had `ran = FALSE` for every 2026
 row, including all 96 drawn men. 2026 race results were never added, so
 2026 waitlist call-ups can't be checked. It needs a rebuild from the site.
 
