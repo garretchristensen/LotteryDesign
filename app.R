@@ -305,15 +305,66 @@ build_app_formula <- function(family, exp_val, mult_val, toggles) {
   }
 }
 
-# Volunteer history by name across the real data files, so "Boosted" can
-# let volunteering accumulate year to year (both Garret's and Caleb's
-# rule: v accrues until a reset). runner_id exists only in 2026, so this
-# matches on ASCII-folded first+last name -- the same approximation as
-# odds_shift_comparison.R (see its header and ANALYSIS_LOG.md 2026-11-02
-# (4)): nicknames/married names miss, and resets in between can't be seen,
-# so it's an upper bound on "since last reset". Read once at startup.
+# Volunteer history across the real data files, so "Boosted" can let
+# volunteering accumulate year to year until a reset (Caleb's rule).
+#
+# Each yearly file's rows are linked to a runner_id by matching the
+# ASCII-folded name to lottery_panel.csv's entry for the SAME year (97-100%
+# match per year; 2026 carries runner_id itself). Linking by runner_id
+# rather than by name across years also follows people whose name changed.
+# Unmatched rows fall back to a name key, with no reset information.
+#
+# Resets applied (see prior_volunteer_boost()):
+#   - starting the race: the panel's `ran` (2021-2025; 2020 was cancelled,
+#     and 2026 results aren't in the panel, which doesn't matter for any
+#     data year up to 2026);
+#   - optionally, 3 straight years without applying (Caleb's dormancy
+#     reset), from the panel's application years (2020 on).
+# Not modelled: the "missed trailwork deadline" reset (no data). Read once
+# at startup.
 name_key <- function(first, last) {
-  tolower(trimws(iconv(paste(first, last), from = "", to = "ASCII", sub = "")))
+  tolower(trimws(gsub("\\s+", " ", iconv(paste(first, last), from = "", to = "ASCII", sub = ""))))
+}
+lottery_panel <- local({
+  p <- tryCatch(read.csv("lottery_panel.csv", stringsAsFactors = FALSE), error = function(e) NULL)
+  if (is.null(p) || !all(c("year", "runner_id", "name", "ran") %in% names(p))) return(NULL)
+  p$key <- name_key(p$name, "")
+  p$ran <- as.logical(p$ran)
+  p
+})
+# person_id(): "id:<runner_id>" when the runner can be identified (their own
+# runner_id column, else a same-year name match in the panel), otherwise
+# "nm:<name key>".
+person_id <- function(year, key, runner_id = NULL) {
+  rid <- if (!is.null(runner_id)) as.character(runner_id) else rep(NA_character_, length(key))
+  if (!is.null(lottery_panel)) {
+    m <- match(paste(year, key), paste(lottery_panel$year, lottery_panel$key))
+    rid <- ifelse(is.na(rid) | rid == "", as.character(lottery_panel$runner_id[m]), rid)
+  }
+  ifelse(is.na(rid) | rid == "", paste0("nm:", key), paste0("id:", rid))
+}
+# reset_year(): for applicants in `data_year`, the latest year whose
+# volunteering no longer counts (-Inf = none). Running the race in year r
+# spends everything up to and including r's application; with
+# `dormancy`, a gap of 3+ years without applying between applications a
+# and b (b <= data_year) spends everything up to a.
+reset_year <- function(data_year, dormancy = TRUE) {
+  if (is.null(lottery_panel)) return(setNames(numeric(0), character(0)))
+  p <- lottery_panel[lottery_panel$year < data_year, ]
+  ran <- tapply(p$year[p$ran], paste0("id:", p$runner_id[p$ran]), max)
+  out <- ran
+  if (dormancy) {
+    apps <- split(p$year, paste0("id:", p$runner_id))
+    dorm <- vapply(apps, function(y) {
+      y <- sort(unique(c(y, data_year)))
+      gap <- which(diff(y) - 1 >= 3)
+      if (length(gap)) y[max(gap)] else -Inf
+    }, numeric(1))
+    ids <- union(names(out), names(dorm))
+    out <- pmax(ifelse(is.na(out[ids]), -Inf, out[ids]), ifelse(is.na(dorm[ids]), -Inf, dorm[ids]))
+    names(out) <- ids
+  }
+  out
 }
 volunteer_history <- local({
   specs <- list(
@@ -330,22 +381,30 @@ volunteer_history <- local({
     if (is.null(d) || !all(c("First_Name", "Last_Name", s[2]) %in% names(d))) return(NULL)
     v <- suppressWarnings(as.numeric(d[[s[2]]]))
     v[is.na(v)] <- 0
-    data.frame(year = as.integer(yr), key = name_key(d$First_Name, d$Last_Name), v = v)
+    data.frame(year = as.integer(yr),
+               person = person_id(as.integer(yr), name_key(d$First_Name, d$Last_Name), d$runner_id),
+               v = v)
   })
-  bind_rows(rows) %>% group_by(year, key) %>% summarise(v = sum(v), .groups = "drop")
+  bind_rows(rows) %>% group_by(year, person) %>% summarise(v = sum(v), .groups = "drop")
 })
 
 # prior_volunteer_boost(): for applicants in `data_year`, the volunteer
-# boost already banked in EARLIER years (each year capped at v_year_cap
-# before summing). Returns 0 for anyone unmatched, and for simulated years
-# (no names), so those fall back to single-year volunteering.
-prior_volunteer_boost <- function(first, last, data_year, v_per_shift, v_year_cap) {
+# boost banked in EARLIER years since their last reset (each year capped
+# at v_year_cap before summing). Returns 0 for anyone with no history, and
+# for simulated years (no names), so those fall back to single-year
+# volunteering.
+prior_volunteer_boost <- function(first, last, data_year, v_per_shift, v_year_cap,
+                                  runner_id = NULL, dormancy = TRUE) {
   if (is.null(first) || is.null(last) || is.na(data_year)) return(0)
+  cut <- reset_year(data_year, dormancy)
   banked <- volunteer_history %>%
     filter(year < data_year) %>%
-    group_by(key) %>%
+    mutate(cut = unname(cut[person]), cut = ifelse(is.na(cut), -Inf, cut)) %>%
+    filter(year > cut) %>%
+    group_by(person) %>%
     summarise(b = sum(pmin(v * v_per_shift, v_year_cap)), .groups = "drop")
-  out <- unname(setNames(banked$b, banked$key)[name_key(first, last)])
+  pid <- person_id(data_year, name_key(first, last), runner_id)
+  out <- banked$b[match(pid, banked$person)]
   out[is.na(out)] <- 0
   out
 }
@@ -410,8 +469,17 @@ waitlist_priority_mc <- function(tickets, prev_apps, picks, rule, top_n = 15,
   list(p_drawn = drawn / reps, p_prio = prio / reps, sizes = sizes)
 }
 
-default_nw <- 103
-default_nm <- 95
+# Nm/Nw are LOTTERY spots: drawn by the lottery, pre-selects excluded.
+# Real years default to that year's actual lottery draws (lottery_panel.csv,
+# status "drawn"); simulated years to Caleb's 2027 race cap of 300 (150 per
+# pool) minus 2026-sized pre-selects (29 M / 11 F).
+lottery_spots <- list(
+  "2023" = c(M = 63, F = 68), "2024" = c(M = 77, F = 85),
+  "2025" = c(M = 94, F = 103), "2026" = c(M = 96, F = 114),
+  sim = c(M = 121, F = 139)
+)
+default_nm <- lottery_spots[["2026"]][["M"]]
+default_nw <- lottery_spots[["2026"]][["F"]]
 
 ui <- fluidPage(
   useShinyjs(),
@@ -543,9 +611,12 @@ ui <- fluidPage(
               "Volunteering accumulates across years (until a reset) when ",
               "the box below is ticked: each year's boost is capped at the ",
               "per-year maximum, then summed, then held to the lifetime ",
-              "cap. Earlier years come from name-matching the 2022-2026 ",
-              "data files, so it's approximate and can't see resets; ",
-              "simulated years use this year's volunteering only. 1 ",
+              "cap. Earlier years come from the 2022-2026 data files, ",
+              "linked to each runner through the lottery site's records. ",
+              "Starting the race resets it (results 2021-2025), and so, ",
+              "if ticked, do 3 straight years without applying. The ",
+              "missed-trailwork-deadline reset isn't modelled (no data). ",
+              "Simulated years use this year's volunteering only. 1 ",
               "volunteer point = 1 shift. Caleb/David's per-category values ",
               "(0.10-0.15 base plus add-ons for long, overnight, or ",
               "critical shifts) aren't in our data, so one average value ",
@@ -558,19 +629,26 @@ ui <- fluidPage(
           )
         ),
         sliderInput("v_per_shift", "Volunteer boost per shift:",
-                    min = 0, max = 0.5, value = 0.25, step = 0.025),
+                    min = 0, max = 0.5, value = 0.125, step = 0.025),
         sliderInput("v_year_cap", "Volunteer max boost per year:",
                     min = 0, max = 2, value = 1, step = 0.25),
         checkboxInput("v_accumulate", "Volunteering accumulates across years (until reset)", TRUE),
+        conditionalPanel(
+          condition = "input.v_accumulate",
+          checkboxInput("v_dormancy_reset", "...and also resets after 3 straight years without applying", TRUE)
+        ),
         sliderInput("v_cap", "Volunteer lifetime cap (10 = no cap):",
                     min = 0, max = 10, value = 10, step = 0.25),
         sliderInput("t_per_hour", "Trailwork boost per hour:",
-                    min = 0, max = 0.04, value = 1/64, step = 0.000125),
+                    min = 0, max = 0.04, value = 0.01, step = 0.000125),
         sliderInput("t_cap", "Trailwork max boost (this year):",
                     min = 0, max = 2, value = 0.5, step = 0.25)
       ),
-      numericInput("Nm", "Number of Men to Pick:", min = 0, max = 200, value = default_nm),
-      numericInput("Nw", "Number of Women to Pick:", min = 0, max = 200, value = default_nw),
+      numericInput("Nm", "Men's lottery spots (excl. pre-selects):", min = 0, max = 200, value = default_nm),
+      numericInput("Nw", "Women's lottery spots (excl. pre-selects):", min = 0, max = 200, value = default_nw),
+      helpText("Spots filled by the draw. Changing Data Year resets these to that year's actual ",
+               "draws; simulated years use 121 M / 139 F (Caleb's 2027 cap of 300 = 150 per pool, ",
+               "minus 2026-sized pre-selects). A guaranteed-entry rule, if active, uses some of them."),
       h4("Finish-Bonus Ramp (k)"),
       # Garret's UI feedback (2026-10-13, item 3): this explanatory helpText
       # used to always render inline, permanently eating sidebar space even
@@ -646,7 +724,7 @@ ui <- fluidPage(
         sliderInput("boost_finish_2", "Finish bonus (f) for 2 finishes:",
                     min = 0, max = 2, value = 0.5, step = 0.05),
         sliderInput("boost_finish_3plus", "Finish bonus (f) for 3 or more finishes:",
-                    min = 0, max = 2, value = 0.1, step = 0.05)
+                    min = 0, max = 2, value = 0.25, step = 0.05)
       ),
       plotOutput("kRampPlot", height = "220px"),
       hr(),
@@ -679,10 +757,10 @@ ui <- fluidPage(
         choices = c(
           "None (waitlist is purely random draw order)" = "none",
           "Top N ticket holders go to the front (Caleb's option A)" = "topn",
-          "Up to N, most previous applications first, then tickets (Garret)" = "years",
+          "Up to N, most previous applications first, then tickets (agreed wording)" = "years",
           "Highest remaining application count goes to the front (Caleb's option B)" = "tier"
         ),
-        selected = "none"
+        selected = "years"
       ),
       conditionalPanel(
         condition = "input.wl_rule != 'none'",
@@ -691,9 +769,10 @@ ui <- fluidPage(
           numericInput("wl_n", "N (front-of-waitlist spots per pool):", min = 1, max = 60, value = 15)
         ),
         numericInput("wl_min_apps", "Only applicants with at least this many PREVIOUS applications:",
-                     min = 0, max = 6, value = 2),
-        helpText("Caleb's 'n >= 3' counts this year, so it's 2 here. Set 0 to apply option A ",
-                 "with no minimum, as he first wrote it. Ties at the cutoff are broken by draw ",
+                     min = 0, max = 6, value = 4),
+        helpText("Default 4 = the agreed wording, 'at least 5 applications as counted in the ",
+                 "ticket formula' (which counts this year). Set 0 to apply option A with no ",
+                 "minimum, as Caleb first wrote it. Ties at the cutoff are broken by draw ",
                  "order, the same random order the rest of the waitlist uses.")
       ),
       br(),
@@ -882,8 +961,21 @@ server <- function(input, output, session) {
     updateSliderInput(session, "t_cap", value = p$t_cap)
     updateCheckboxInput(session, "v_accumulate", value = TRUE)
   }
+  observeEvent(input$year_select, {
+    sp <- lottery_spots[[if (grepl("sim$", input$year_select)) "sim" else input$year_select]]
+    if (!is.null(sp)) {
+      updateNumericInput(session, "Nm", value = sp[["M"]])
+      updateNumericInput(session, "Nw", value = sp[["F"]])
+    }
+  }, ignoreInit = TRUE)
   observeEvent(input$preset_garret, apply_preset(boost_presets$garret))
   observeEvent(input$preset_caleb, apply_preset(boost_presets$caleb))
+  # The base slider is shared: Original's production value is 2, and
+  # Boosted opens on Caleb's b = 3 (the working design since 2026-12-02;
+  # its other sliders already start at his values).
+  observeEvent(input$formula_family, {
+    updateSliderInput(session, "exp", value = if (input$formula_family == "boost") 3 else 2)
+  }, ignoreInit = TRUE)
 
   # Shared by base_data() and the example applicant: the Boosted service
   # boost for given volunteer/trailwork points and banked prior-year boost.
@@ -1087,7 +1179,9 @@ server <- function(input, output, session) {
         all(c("First_Name", "Last_Name") %in% names(df))) {
       v_prior <- prior_volunteer_boost(df$First_Name, df$Last_Name,
                                        suppressWarnings(as.integer(input$year_select)),
-                                       input$v_per_shift, input$v_year_cap)
+                                       input$v_per_shift, input$v_year_cap,
+                                       runner_id = df$runner_id,
+                                       dormancy = isTRUE(input$v_dormancy_reset))
     }
     df$service <- boost_service(df$Volunteer_Points, df$Extra_Trailwork_Points, v_prior)
     formula_fn <- build_app_formula(input$formula_family, input$exp, input$mult, input$odds_toggles)
@@ -1130,8 +1224,13 @@ server <- function(input, output, session) {
     # picks" describes. Marking them here, before the discretionary
     # auto_at rule below, means Nm/Nw correctly represent lottery-only
     # slots whenever 2026 data (the only year with this column) is loaded.
+    # Their own status ("Pre-selected", not "Auto-Selected"), because only
+    # guaranteed-entry ("Auto-Selected") people use up Nm/Nw lottery spots
+    # in assigned_data(). Until 2026-12-03 pre-selects shared the
+    # Auto-Selected label and were subtracted too, silently turning Nm/Nw
+    # into total race spots (ANALYSIS_LOG.md 2026-12-03 (2)).
     if ("Status" %in% names(df)) {
-      df$SelectionStatus[df$Status == "preselect"] <- "Auto-Selected"
+      df$SelectionStatus[df$Status == "preselect"] <- "Pre-selected"
     }
 
     if (input$auto_at != "none") {
@@ -1213,8 +1312,8 @@ server <- function(input, output, session) {
       }
 
       # Handle auto-selected and removed cases
-      df$Odds_Exact[df$Gender == gender & df$SelectionStatus == "Auto-Selected"] <- 1
-      df$Odds_MC[df$Gender == gender & df$SelectionStatus == "Auto-Selected"] <- 1
+      df$Odds_Exact[df$Gender == gender & df$SelectionStatus %in% c("Auto-Selected", "Pre-selected")] <- 1
+      df$Odds_MC[df$Gender == gender & df$SelectionStatus %in% c("Auto-Selected", "Pre-selected")] <- 1
       df$Odds_Exact[df$Gender == gender & df$SelectionStatus == "Removed"] <- 0
       df$Odds_MC[df$Gender == gender & df$SelectionStatus == "Removed"] <- 0
     }
@@ -1237,7 +1336,7 @@ server <- function(input, output, session) {
     year_label <- sub("sim$", " (simulated)", input$year_select)
     sprintf(
       paste0("Guaranteed entry at %d+ prior losses, using %s data: %d men already qualify ",
-             "(vs. %d men's slots total), %d women already qualify (vs. %d women's slots total)."),
+             "(of %d men's lottery spots), %d women already qualify (of %d women's lottery spots)."),
       threshold, year_label, elig_m, input$Nm, elig_w, input$Nw
     )
   })
@@ -1290,7 +1389,7 @@ server <- function(input, output, session) {
 
   # Odds summary by previous applications. Odds describe the draw, so the
   # Avg/Min/Max columns cover only applicants actually in the lottery
-  # (SelectionStatus == "Lottery"). Auto-Selected (pre-selects, guaranteed-
+  # (SelectionStatus == "Lottery"). Pre-selected, Auto-Selected (guaranteed-
   # entry rule) and Removed applicants are counted in their own columns
   # instead -- their hard-set 100% / 0% used to make Max Odds read ~100 in
   # nearly every row and skew the averages.
@@ -1305,11 +1404,14 @@ server <- function(input, output, session) {
         `Avg Odds (%)` = stat(mean, Display_Odds[SelectionStatus == "Lottery"]),
         `Min Odds (%)` = stat(min,  Display_Odds[SelectionStatus == "Lottery"]),
         `Max Odds (%)` = stat(max,  Display_Odds[SelectionStatus == "Lottery"]),
+        `Pre-selected` = sum(SelectionStatus == "Pre-selected"),
         `Auto-Selected` = sum(SelectionStatus == "Auto-Selected"),
         Removed = sum(SelectionStatus == "Removed"),
         .groups = "drop") %>%
       rename(`Previous Applications` = Previous_Applications)
-    if (all(avg$Removed == 0)) avg$Removed <- NULL
+    for (col in c("Pre-selected", "Auto-Selected", "Removed")) {
+      if (all(avg[[col]] == 0)) avg[[col]] <- NULL  # only show categories in use
+    }
     datatable(avg, options = list(dom = "t"), rownames = FALSE)
   }
   output$avgOddsW <- renderDT(avg_odds_table("Female"))

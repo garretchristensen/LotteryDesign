@@ -4,6 +4,48 @@ Running notes on the lottery-redesign analysis. Newest entry first.
 
 ---
 
+## 2026-12-03 (2) — Dashboard: lottery spots, volunteer resets, Caleb defaults
+
+**Nm/Nw had silently become total race spots.** Garret's intent was
+always lottery spots (the old 95/103 defaults were 2025's lottery draws:
+94 M / 103 F drawn, 27 pre-selects separate). Since July 2025 the app
+subtracted guaranteed-entry ("Auto-Selected") people from Nm/Nw, which is
+correct. On 2026-10-13 (`fc2f5f4`) the 2026 pre-selects were given the
+same label to keep them out of the draw, so they were subtracted too. On
+2026 data the odds tables drew **66 M / 92 F instead of 96 / 114**, while
+the Multi-Year Projection treated Nm as lottery spots. The 2026-10-13 log
+note claiming "lottery-only" described the intent, not the behaviour.
+**The 2026-11-05 odds summary sent to Caleb used 66/92.** Production
+formula, mean odds by previous apps, 66/92 vs 96/114:
+- Men 0-4: 4.2/8.1/15.3/27.4/52.7% vs 6.3/11.9/22.1/38.2/67.6%
+- Women 0-2: 27.1/43.2/67.7% vs 33.8/52.4/77.3%
+
+The 12-02 and 12-03 tables were done in scratch scripts at 96/114 and
+are unaffected.
+
+Fix: pre-selects get their own status "Pre-selected" (out of the draw,
+not subtracted). Nm/Nw are labelled lottery spots, default 96/114, and
+reset on Data Year change to that year's actual draws (panel) or, for
+simulated years, 121/139 (Caleb's 300 cap minus 2026-sized pre-selects).
+
+**Volunteer accumulation now applies resets.** Yearly files are linked
+to `runner_id` by same-year name match against `lottery_panel.csv`
+(97-100% per year), so name changes no longer break history. Banked v
+counts only years after the person's last race start (panel `ran`,
+2021-2025) and, with a new checkbox (default on), after any gap of 3+
+years without applying. On 2026 at Caleb's 0.125/shift: 65 applicants
+had banked v before and 40 after; 29 people lose some, and total banked
+v falls 46.8 to 24.4. The dormancy reset changes nothing yet: no gap of 3+
+years is visible in the panel window. Missed-trailwork-deadline reset not
+modelled (no data).
+
+**Caleb defaults:** Boosted opens at b = 3 with his f/v/t values (the
+shared base slider returns to 2 for Original). The waitlist rule defaults
+to the agreed wording ("years", N = 15, 4+ previous apps = "at least 5
+applications"). Checked with `shiny::testServer`: odds sum to 96/114 on
+2026 under both formulas. The Data-Year-driven Nm/Nw update isn't
+exercised by testServer.
+
 ## 2026-12-03 — Garret's reply to Caleb: positions taken
 
 These are Garret's positions in his draft reply to Caleb's counter-proposal
