@@ -4,6 +4,72 @@ Running notes on the lottery-redesign analysis. Newest entry first.
 
 ---
 
+## 2026-12-03 — Garret's reply to Caleb: positions taken
+
+These are Garret's positions in his draft reply to Caleb's counter-proposal
+(see 2026-12-02 below). Caleb hasn't responded yet, so none of this is final.
+
+- **b = 3: agreed.** Rationale: it makes the lottery more like a queue,
+  clears out long-time applicants, and shortens the unlucky tail. b = 2
+  (Garret's earlier proposal) is dropped. Further analysis uses Caleb's
+  formula at 25%/yr growth only.
+- **n definition:** Caleb's "applications including this year" accepted,
+  flagged as a terminology change only. Production n is *previous*
+  applications, and the old `2^(n+k+1)` +1 made it equivalent. In
+  `b^n * (...)` the shift multiplies everyone's tickets equally, so odds
+  are unchanged. Any published rule must say which n it means.
+- **F (renamed from K):** agreed. 1 / 0.5 / 0.25 for 3+ finishes.
+- **V:** Garret notes that at 0.10-0.15 per shift it takes about 7-10
+  shifts to reach the 1/yr maximum, so it doesn't really prevent the
+  burnout Caleb raised. Suggested fix: lower the yearly maximum or make
+  each shift worth more. (Not raised in the email: V has no lifetime cap,
+  so several years of maximum volunteering can outweigh a year of applying.)
+- **T:** fine as proposed. Garret floats a 40-hour cap "to keep units
+  simple." Still to clarify: at 0.01/h that means a maximum of 0.4, or
+  0.0125/h to keep 0.5.
+- **Reset after 3 years of not applying:** Garret sees little advantage
+  either way and asked Caleb for his reasoning.
+- **No reset, no credit (decline a draw, decline a waitlist offer,
+  withdraw):** Garret thinks it's generous. Fine for late waitlist offers,
+  but declining after being picked lets people enter the Bear lottery
+  (same day) and the Crazy lottery (Dec 31) with no penalty. Some may
+  register and then drop, depending on the refund policy. Possible fix
+  (suggested, not in the email): no-reset-no-credit only before a set
+  date.
+- **Waitlist rule, threshold 5 applications (not 4):**
+
+  > We will use the top spots on the waitlist to try and help those who
+  > have applied and been unlucky several times in a row. Specifically,
+  > after the lottery in each pool, up to 15 applicants who were not drawn
+  > and have at least 5 applications (as counted in the ticket formula,
+  > since their last reset) move to the front of the waitlist. They're
+  > ordered by number of applications, then by tickets. Ties are broken
+  > randomly. If fewer than 15 qualify, these spots will return to the
+  > regular waitlist, and the waitlist draw proceeds to draw to full
+  > capacity.
+
+  Reasoning (Garret's): under b = 3 the formula and the weighted waitlist
+  draw do the real work. This is a catch-all for the very unlucky, not a
+  rule meant to fill 15 spots every year. Expected effect, 2027 simulated
+  (25%): 5th+-timers are about 94% drawn, so roughly 1 man qualifies most
+  years. At threshold 4 the 15 spots would always fill. A persistent
+  applicant using 2027's odds by application number is in by the 4th try
+  about 75% of the time, and by the 5th about 98%. The rule grows on its
+  own if odds slip as the pool grows. Revisit the threshold if b is ever
+  lowered toward 2.
+- **Context for the threshold:** in the real 2026 men's pool (production
+  formula), 3 of 5 men on their 5th application and 21 of 28 on their 4th
+  weren't drawn. 12 of those 21 got no waitlist spot.
+
+**Data the lottery site would need** (Claude's suggestion to include in
+the email): shift categories, trailwork hours, volunteering across all
+Freestone events, and last-application year for the dormancy reset. None
+are in today's export.
+
+**Data gap found:** `lottery_panel.csv` has `ran = FALSE` for every 2026
+row, including all 96 drawn men. 2026 race results were never added, so
+2026 waitlist call-ups can't be checked. It needs a rebuild from the site.
+
 ## 2026-12-02 — First look at Caleb's counter-proposal (b=3, waitlist options)
 
 Caleb replied to Garret's Boosted email with: `3^n * (1+f+v+t)`, n = apps
