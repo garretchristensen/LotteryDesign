@@ -4,6 +4,129 @@ Running notes on the lottery-redesign analysis. Newest entry first.
 
 ---
 
+## 2026-12-02 — First look at Caleb's counter-proposal (b=3, waitlist options)
+
+Caleb replied to Garret's Boosted email with: `3^n * (1+f+v+t)`, n = apps
+*including* this year (a pure rescale vs 2^(n_prev+1)), f = 1/.5/.25 (3+),
+v = David's per-shift category points (0.10-0.15 base + 0.05-0.10 add-ons),
+max 1/yr across all Freestone events, cumulative to reset with no lifetime
+cap; t = 0.01/hr, max 0.5, resets yearly. New resets: start the race, miss
+trailwork deadline, 3 straight years not applying. Declining a draw or
+waitlist offer, or withdrawing: no n increase, no reset. Race cap 2027 =
+300 (so 150/pool -- answers the old "is 125/pool the race size" item);
+waitlist starters average ~21% of cap, ~32/pool projected for 2027.
+
+Quick static check on the real 2026 pool (scratch `caleb.R`, not
+committed; picks 96 M / 114 F; service terms use the old Boosted v/t
+mapping because we have no shift categories or hours):
+
+| Men, apps incl. this yr | people | Current | Garret b=2 | Caleb b=3 |
+|---|---|---|---|---|
+| 1 | 567 | .06 | .06 | .04 |
+| 2 | 208 | .12 | .12 | .11 |
+| 3 | 99 | .22 | .23 | .30 |
+| 4 | 27 | .38 | .40 | .64 |
+| 5 | 5 | .68 | .78 | .99 |
+
+Women: n=1 .34/.34/.32, n=2 .52/.54/.65, n=3 (3 people) .77/.79/.96.
+
+Waitlist options under b=3 (2000 Monte Carlo draws):
+- Option B (highest remaining n, n>=3): men's tier is n=4 94% of the time,
+  6-12 people (10th-90th percentile). Never >=20. Women: almost never
+  triggers (median 0) because there are almost no n>=3 women.
+- Option A (top 15 by tickets): men median 2 people tied at 15th place
+  (90th pct 12); women median 15 tied, since most of the left-over women
+  are n=2 with identical tickets. Ties can be broken by the random draw
+  order that already exists.
+
+Static, single pool -- b=3's multi-year effect on the backlog needs
+`cohort_sim.R`.
+
+**Dashboard update (same day, Garret: "add Caleb's rules"):** `app.R`'s
+Boosted family now has:
+- "Load a proposal" buttons: Garret's (b=2, f 1/.5/.1, 0.25/vol shift,
+  1/64 per trailwork hour) and Caleb's (b=3, f 1/.5/.25, 0.125/shift,
+  0.01/hour). Both: volunteer max 1/yr, no lifetime cap, trailwork max
+  0.5.
+- Service sliders in direct units (boost per volunteer shift, per-year
+  cap, lifetime cap with 10 = none, boost per trailwork hour), replacing
+  the old "points per +1" scales. Trailwork points in the data are
+  8-hour days (2026 values are multiples of 1/16-1/32 of 8 h, e.g. 0.5625
+  = 4.5 h), so hours = points x 8.
+- Volunteering accumulates across years (checkbox, on by default) using
+  the name-matched 2022-2026 history at startup, each year capped first.
+  Simulated years have no names, so they use single-year volunteering.
+  Default behaviour changed: Boosted used to be single-year v with a
+  lifetime cap of 2.
+- Waitlist priority rule (works with either formula): None / top N by
+  tickets with a minimum previous-apps floor (option A; floor 0 = as
+  Caleb wrote it) / highest remaining apps tier (option B). Ties at the
+  cutoff are broken by draw order. 1,000-draw Monte Carlo per pool; shows
+  group size and drawn / front-of-waitlist / combined % by previous apps.
+- David's per-category shift values and add-ons, the new reset rules
+  (3-year dormancy, decline = no credit), and Freestone-wide volunteering
+  are NOT modelled: there's no data for them, and the resets only matter
+  across years.
+
+Checked headlessly with `shiny::testServer` (scratch `test_app.R`): odds
+sum to picks, Original still reproduces 2026 production tickets exactly,
+and 2025/simulated years load. Caleb preset + top-15 (min 2 prev apps) on
+2026 men: 4th-timers 64% drawn + 36% front of waitlist = ~100%; the group
+always fills 15, so about 11 starters. Women: the group is almost always
+empty, because only 3 women have 2+ previous apps.
+
+**Top-N by b, 2026 men, min 2 prev apps (scratch `wl3.R`).** Shown as
+average number of 3rd-timers / 4th-timers / 5th+-timers in the front
+group, then 4th-timers' chance of being drawn or at the front:
+
+| | N=10 | N=15 | N=20 |
+|---|---|---|---|
+| b=2, group makeup | 4.6 / 4.3 / 1.1 | 6.1 / 7.8 / 1.1 | 7.4 / 11.5 / 1.1 |
+| b=2, 4th-timers drawn or front | 56% | 69% | 83% |
+| b=3, group makeup | 1.4 / 8.5 / 0.1 | 5.3 / 9.6 / 0.1 | 10.3 / 9.7 / 0.1 |
+| b=3, 4th-timers drawn or front | 96% | 100% | 100% |
+
+Ranking by tickets lets boosted 3rd-timers beat unboosted 4th-timers.
+That happens much more at b=2, where one finish is worth one year. At b=3
+the rule puts 4th-timers at about 100% in today's pool.
+
+**Garret's wording on the simulated 2027 pools.** The rule: up to 15 per
+pool, most previous apps first, then tickets, ties by draw order. Added to
+`app.R` as waitlist rule "years". Setup: `synthetic_2027_g{10,25,30}`
+pools, 121 M / 139 F lottery picks (cap 300 = 150 per pool, minus
+2026-sized preselects), 2,000 draws each (scratch `wl2027.R`). Volunteering
+is single-year here because simulated pools have no names. 2027 has more
+long-waiters than 2026: about 47 men on their 4th application (27 in
+2026) and 14 on their 5th or later (5 in 2026). For men, the group is
+always full with 15 under every setting, and the cutoff (2 vs 3 previous
+apps) makes no difference, because 4th- and 5th-timers alone fill it.
+
+| Men, 25% growth | 1st | 2nd | 3rd | 4th | 5th+ |
+|---|---|---|---|---|---|
+| b=2 drawn | 6 | 11 | 20 | 36 | 63 |
+| b=2 drawn or front | 6 | 11 | 20 | 59 | 100 |
+| b=3 drawn | 3 | 10 | 26 | 61 | 94 |
+| b=3 drawn or front | 3 | 10 | 26 | 91 | 100 |
+
+The 10% and 30% growth runs are within a few points of these; growth
+mostly hits first-timers. Women: a cutoff of 3 previous apps moves no one,
+and a cutoff of 2 moves 1-5 women.
+
+**Garret's direction (end of day):** the working design is now **Caleb's
+3^n formula** (f, v, t may still be adjusted), not base 2. Evaluate at
+**25%/yr growth only**, the observed trend. Bottom line, 2027 simulated,
+b=3 + front-of-waitlist rule (up to 15 per pool, 3+ previous apps):
+- Men: 1st-5th+ application drawn 3 / 10 / 26 / 61 / 94%. Drawn or at the
+  front: 3 / 10 / 26 / 91 / 100%.
+- Women: drawn 23 / 50 / 86% for 1st-3rd application. The front group is
+  empty.
+
+The dashboard still has both presets and all three growth rates; Garret
+is publishing it as-is. The waitlist version (years-first vs.
+tickets-only, cutoff wording) isn't settled. That's a result
+of the math, not a stated guarantee. Garret: intro.md's "no guarantees"
+line isn't a constraint to design around.
+
 ## 2026-11-05 — Email-shareable Current-vs-New odds summary for Caleb
 
 Garret wanted a plain-language Current (production) vs. New (Boosted)

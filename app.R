@@ -242,8 +242,8 @@ reconstruct_2026_raw_finishes <- function(weighted_finishes, runner_id,
 # For "boost" (2026-11-02 "boosts" redesign -- see lottery_projection.R's
 # header comment), the raw points are rescaled AND CAPPED before summing,
 # so v and t each land in the same bounded "0 to a few" units as k:
-#   - volunteering: min(v / v_scale, v_cap)
-#   - trailwork:    min(t / t_scale, t_cap)
+#   - volunteering: min(this year x per-shift value, per-year cap) + banked prior years, held to a lifetime cap
+#   - trailwork:    min(hours x per-hour value, t_cap), this year only
 # Volunteering used to be left deliberately uncapped ("sky high") under the
 # old "garret_decoupled" family this replaces; the new boosts design caps
 # both v and t for the same reason it caps k -- so every term reads as a
@@ -255,15 +255,35 @@ reconstruct_2026_raw_finishes <- function(weighted_finishes, runner_id,
 # already turns raw volunteer/trailwork points into "the thing the formula
 # adds".
 #
-# v_scale/v_cap/t_scale/t_cap are only ever read when family == "boost"
-# (the sidebar only shows those sliders then too), so their defaults here
-# are irrelevant to "current" -- kept only so this function has a sane
-# signature if ever called without them.
+# 2026-12-02 (Caleb's counter-proposal): the "boost" controls are now in
+# the units Garret and Caleb actually write their rules in, not "points per
+# +1" scales:
+#   - v_per_shift: boost per volunteer shift (1 data point = 1 shift).
+#     Garret 0.25; Caleb/David's category table 0.10-0.15 base (median
+#     0.125; the add-ons for long/overnight/critical shifts aren't in our
+#     data, so a single average per-shift value stands in for the table).
+#   - v_year_cap: most volunteer boost earnable in ONE year (both proposals:
+#     1 -- Garret's "4 shifts x 0.25", Caleb's "max 1 per year").
+#   - v_cap: lifetime cap on the accumulated volunteer boost (neither email
+#     names one; 10 on the slider = effectively none).
+#   - v_prior: volunteer boost already banked in EARLIER years (each year
+#     already capped at v_year_cap -- see prior_volunteer_boost()), added
+#     before the lifetime cap. 0 = single-year only.
+#   - t_per_hour: boost per trailwork HOUR. The data's
+#     Extra_Trailwork_Points are 8-hour days (2026 values are multiples of
+#     1/16-1/32, e.g. 0.5625 = 4.5 h, 2.09375 = 16.75 h), so hours =
+#     points * 8. Caleb 0.01/h; Garret's "1/8 per shift" = 1/64/h.
+#   - t_cap: trailwork cap, this year only (both proposals 0.5).
+# These are only read when family == "boost".
+TRAIL_HOURS_PER_POINT <- 8
 apply_service_toggles <- function(volunteer, trailwork, toggles, family = "current",
-                                   v_scale = 4, t_scale = 8, t_cap = 0.5, v_cap = 2) {
+                                   v_per_shift = 0.25, v_year_cap = 1, v_cap = 10,
+                                   t_per_hour = 1/64, t_cap = 0.5, v_prior = 0) {
   if ("drop_trail" %in% toggles) trailwork <- 0
   if (identical(family, "boost")) {
-    pmin(volunteer / v_scale, v_cap) + pmin(trailwork / t_scale, t_cap)
+    v_this <- pmin(volunteer * v_per_shift, v_year_cap)
+    pmin(v_this + v_prior, v_cap) +
+      pmin(trailwork * TRAIL_HOURS_PER_POINT * t_per_hour, t_cap)
   } else {
     volunteer + trailwork
   }
@@ -283,6 +303,111 @@ build_app_formula <- function(family, exp_val, mult_val, toggles) {
   } else {
     build_ticket_formula(family, exp_val, mult_val)
   }
+}
+
+# Volunteer history by name across the real data files, so "Boosted" can
+# let volunteering accumulate year to year (both Garret's and Caleb's
+# rule: v accrues until a reset). runner_id exists only in 2026, so this
+# matches on ASCII-folded first+last name -- the same approximation as
+# odds_shift_comparison.R (see its header and ANALYSIS_LOG.md 2026-11-02
+# (4)): nicknames/married names miss, and resets in between can't be seen,
+# so it's an upper bound on "since last reset". Read once at startup.
+name_key <- function(first, last) {
+  tolower(trimws(iconv(paste(first, last), from = "", to = "ASCII", sub = "")))
+}
+volunteer_history <- local({
+  specs <- list(
+    "2022" = c("2022HLdata.csv", "Volunteer_Shifts", ""),
+    "2023" = c("2023HLdata.csv", "Volunteer_Points", ""),
+    "2024" = c("2024HLdata.csv", "Volunteer_Points", ""),
+    "2025" = c("2025HLdata.csv", "Volunteer_Points", "latin1"),
+    "2026" = c("2026HLdata.csv", "Volunteer_Points", "")
+  )
+  rows <- lapply(names(specs), function(yr) {
+    s <- specs[[yr]]
+    d <- tryCatch(read.csv(s[1], check.names = FALSE, fileEncoding = s[3], stringsAsFactors = FALSE),
+                  error = function(e) NULL)
+    if (is.null(d) || !all(c("First_Name", "Last_Name", s[2]) %in% names(d))) return(NULL)
+    v <- suppressWarnings(as.numeric(d[[s[2]]]))
+    v[is.na(v)] <- 0
+    data.frame(year = as.integer(yr), key = name_key(d$First_Name, d$Last_Name), v = v)
+  })
+  bind_rows(rows) %>% group_by(year, key) %>% summarise(v = sum(v), .groups = "drop")
+})
+
+# prior_volunteer_boost(): for applicants in `data_year`, the volunteer
+# boost already banked in EARLIER years (each year capped at v_year_cap
+# before summing). Returns 0 for anyone unmatched, and for simulated years
+# (no names), so those fall back to single-year volunteering.
+prior_volunteer_boost <- function(first, last, data_year, v_per_shift, v_year_cap) {
+  if (is.null(first) || is.null(last) || is.na(data_year)) return(0)
+  banked <- volunteer_history %>%
+    filter(year < data_year) %>%
+    group_by(key) %>%
+    summarise(b = sum(pmin(v * v_per_shift, v_year_cap)), .groups = "drop")
+  out <- unname(setNames(banked$b, banked$key)[name_key(first, last)])
+  out[is.na(out)] <- 0
+  out
+}
+
+# Presets for the "Boosted" family's sliders. Garret's = his email to
+# Caleb (Nov 2026); Caleb's = his reply (ANALYSIS_LOG.md 2026-12-02).
+boost_presets <- list(
+  garret = list(exp = 2, f1 = 1, f2 = 0.5, f3 = 0.1,  v_per_shift = 0.25,  v_year_cap = 1,
+                v_cap = 10, t_per_hour = 1/64, t_cap = 0.5),
+  caleb  = list(exp = 3, f1 = 1, f2 = 0.5, f3 = 0.25, v_per_shift = 0.125, v_year_cap = 1,
+                v_cap = 10, t_per_hour = 0.01, t_cap = 0.5)
+)
+
+# waitlist_priority_mc(): Caleb's "top of the waitlist" idea, by Monte
+# Carlo on one pool's lottery-eligible applicants. Each rep draws `picks`
+# winners (exponential race == weighted draw without replacement); the
+# rest stay in that same draw order, which is how the waitlist is ordered
+# and so also breaks ties. Then:
+#   rule "topn": the `top_n` highest-ticket non-drawn applicants with at
+#     least `min_apps` previous applications go to the front (ties at the
+#     cutoff broken by draw order). min_apps = 0 is Caleb's option A as he
+#     wrote it.
+#   rule "years": Garret's 2026-12-02 wording -- up to `top_n` eligible
+#     non-drawn applicants, ranked by previous applications first, then
+#     tickets, ties by draw order.
+#   rule "tier": everyone tied at the highest remaining previous-
+#     applications value goes to the front, if that value >= min_apps
+#     (Caleb's option B).
+# Returns per-applicant P(drawn), P(front of waitlist), and the mean/10th/
+# 90th percentile of how many people land at the front each year.
+waitlist_priority_mc <- function(tickets, prev_apps, picks, rule, top_n = 15,
+                                 min_apps = 2, reps = 1000, seed = 2027) {
+  N <- length(tickets)
+  drawn <- prio <- numeric(N)
+  sizes <- integer(reps)
+  if (N == 0 || picks <= 0) return(list(p_drawn = drawn, p_prio = prio, sizes = sizes))
+  old_seed <- if (exists(".Random.seed", envir = globalenv())) get(".Random.seed", envir = globalenv()) else NULL
+  on.exit(if (!is.null(old_seed)) assign(".Random.seed", old_seed, envir = globalenv()))
+  set.seed(seed)
+  picks <- min(picks, N)
+  for (r in seq_len(reps)) {
+    ord <- order(rexp(N) / tickets)
+    won <- ord[seq_len(picks)]
+    rest <- ord[-seq_len(picks)]
+    drawn[won] <- drawn[won] + 1
+    front <- integer(0)
+    if (length(rest) > 0) {
+      if (rule == "topn") {
+        elig <- rest[prev_apps[rest] >= min_apps]
+        front <- elig[order(-tickets[elig])][seq_len(min(top_n, length(elig)))]  # order() is stable: ties keep draw order
+      } else if (rule == "years") {
+        elig <- rest[prev_apps[rest] >= min_apps]
+        front <- elig[order(-prev_apps[elig], -tickets[elig])][seq_len(min(top_n, length(elig)))]
+      } else if (rule == "tier") {
+        top <- max(prev_apps[rest])
+        if (top >= min_apps) front <- rest[prev_apps[rest] == top]
+      }
+    }
+    prio[front] <- prio[front] + 1
+    sizes[r] <- length(front)
+  }
+  list(p_drawn = drawn / reps, p_prio = prio / reps, sizes = sizes)
 }
 
 default_nw <- 103
@@ -376,8 +501,8 @@ ui <- fluidPage(
       ),
       # "Boosted" (2026-11-02 "boosts" redesign, replacing the old
       # "garret_decoupled" proposal -- see lottery_projection.R's header
-      # comment): Tickets = b^n * (1 + k + v/v_scale-capped +
-      # t/t_scale-capped). `b` reuses the "Exponent / Base" slider above
+      # comment): Tickets = b^n * (1 + f + v + t), v and t in per-shift /
+      # per-hour units (see apply_service_toggles()). `b` reuses the "Exponent / Base" slider above
       # (same control "Original" already uses for its base, default 2 for
       # both families per Garret's 2026-11-02 feedback), and stays a
       # normal adjustable slider. k, v, and t are now each a separate,
@@ -395,28 +520,54 @@ ui <- fluidPage(
       # section in this file (toggleKRampInfo/kRampInfoPanel, etc.).
       conditionalPanel(
         condition = "input.formula_family == 'boost'",
+        div(style = "margin-bottom: 8px;",
+          tags$b("Load a proposal: "),
+          actionButton("preset_garret", "Garret's (b=2)", class = "btn-sm"),
+          actionButton("preset_caleb", "Caleb's (b=3)", class = "btn-sm")
+        ),
         actionLink("toggleBoostInfo",
                    HTML("&#8505;&#65039; More info on the Boosted formula")),
         hidden(
           div(id = "boostInfoPanel",
             helpText(
               "b (the base above) controls only how steeply waiting (n) ",
-              "matters. k, volunteering, and trailwork are each a separate ",
-              "boost added to 1 -- e.g. a total of 1+k+v+t = 2.5 means ",
-              "+150% tickets versus b^n alone. k comes from the 'bonus for ",
-              "N finishes' inputs further down; volunteering and trailwork ",
-              "get their own scale/cap controls here, independent of k:"
+              "matters. f (finishes), v (volunteering), and t (trailwork) ",
+              "are each a separate boost added to 1 -- e.g. 1+f+v+t = 2.5 ",
+              "means +150% tickets versus b^n alone. f comes from the ",
+              "'bonus for N finishes' inputs further down.",
+              br(), br(),
+              "Caleb writes n as applications INCLUDING this year, so his ",
+              "3^n is 3^(previous apps + 1) -- every ticket count times 3, ",
+              "which changes no one's odds. The app shows previous apps.",
+              br(), br(),
+              "Volunteering accumulates across years (until a reset) when ",
+              "the box below is ticked: each year's boost is capped at the ",
+              "per-year maximum, then summed, then held to the lifetime ",
+              "cap. Earlier years come from name-matching the 2022-2026 ",
+              "data files, so it's approximate and can't see resets; ",
+              "simulated years use this year's volunteering only. 1 ",
+              "volunteer point = 1 shift. Caleb/David's per-category values ",
+              "(0.10-0.15 base plus add-ons for long, overnight, or ",
+              "critical shifts) aren't in our data, so one average value ",
+              "per shift stands in for them (0.125, the table's median).",
+              br(), br(),
+              "Trailwork points in the data are 8-hour days, so the per-hour ",
+              "value is applied to points x 8. Trailwork counts this year ",
+              "only."
             )
           )
         ),
-        sliderInput("v_scale", "Volunteer scale (shifts per +1 of boost, before the cap below):",
-                    min = 1, max = 20, value = 4, step = 1),
-        sliderInput("v_cap", "Volunteer cap (max boost contribution from volunteering, ever):",
-                    min = 0, max = 4, value = 2, step = 0.25),
-        sliderInput("t_scale", "Trailwork scale (shifts per +1 of boost, before the cap below):",
-                    min = 1, max = 20, value = 8, step = 1),
-        sliderInput("t_cap", "Trailwork cap (max boost contribution from trailwork, ever):",
-                    min = 0, max = 4, value = 0.5, step = 0.25)
+        sliderInput("v_per_shift", "Volunteer boost per shift:",
+                    min = 0, max = 0.5, value = 0.25, step = 0.025),
+        sliderInput("v_year_cap", "Volunteer max boost per year:",
+                    min = 0, max = 2, value = 1, step = 0.25),
+        checkboxInput("v_accumulate", "Volunteering accumulates across years (until reset)", TRUE),
+        sliderInput("v_cap", "Volunteer lifetime cap (10 = no cap):",
+                    min = 0, max = 10, value = 10, step = 0.25),
+        sliderInput("t_per_hour", "Trailwork boost per hour:",
+                    min = 0, max = 0.04, value = 1/64, step = 0.000125),
+        sliderInput("t_cap", "Trailwork max boost (this year):",
+                    min = 0, max = 2, value = 0.5, step = 0.25)
       ),
       numericInput("Nm", "Number of Men to Pick:", min = 0, max = 200, value = default_nm),
       numericInput("Nw", "Number of Women to Pick:", min = 0, max = 200, value = default_nw),
@@ -490,11 +641,11 @@ ui <- fluidPage(
       # unlike "Original"'s ramp-up shape.
       conditionalPanel(
         condition = "input.formula_family == 'boost'",
-        sliderInput("boost_finish_1", "Bonus for 1 finish:",
+        sliderInput("boost_finish_1", "Finish bonus (f) for 1 finish:",
                     min = 0, max = 2, value = 1, step = 0.05),
-        sliderInput("boost_finish_2", "Bonus for 2 finishes:",
+        sliderInput("boost_finish_2", "Finish bonus (f) for 2 finishes:",
                     min = 0, max = 2, value = 0.5, step = 0.05),
-        sliderInput("boost_finish_3plus", "Bonus for 3 or more finishes:",
+        sliderInput("boost_finish_3plus", "Finish bonus (f) for 3 or more finishes:",
                     min = 0, max = 2, value = 0.1, step = 0.05)
       ),
       plotOutput("kRampPlot", height = "220px"),
@@ -521,6 +672,31 @@ ui <- fluidPage(
       br(),
       checkboxInput("no_firsttime_zero", "Disallow first-time applicants with no finishes", FALSE),
       br(),
+      # Caleb's "top of the waitlist" idea (ANALYSIS_LOG.md 2026-12-02).
+      # Works with either formula; see waitlist_priority_mc().
+      selectInput(
+        "wl_rule", "Waitlist priority rule:",
+        choices = c(
+          "None (waitlist is purely random draw order)" = "none",
+          "Top N ticket holders go to the front (Caleb's option A)" = "topn",
+          "Up to N, most previous applications first, then tickets (Garret)" = "years",
+          "Highest remaining application count goes to the front (Caleb's option B)" = "tier"
+        ),
+        selected = "none"
+      ),
+      conditionalPanel(
+        condition = "input.wl_rule != 'none'",
+        conditionalPanel(
+          condition = "input.wl_rule == 'topn' || input.wl_rule == 'years'",
+          numericInput("wl_n", "N (front-of-waitlist spots per pool):", min = 1, max = 60, value = 15)
+        ),
+        numericInput("wl_min_apps", "Only applicants with at least this many PREVIOUS applications:",
+                     min = 0, max = 6, value = 2),
+        helpText("Caleb's 'n >= 3' counts this year, so it's 2 here. Set 0 to apply option A ",
+                 "with no minimum, as he first wrote it. Ties at the cutoff are broken by draw ",
+                 "order, the same random order the rest of the waitlist uses.")
+      ),
+      br(),
       checkboxGroupInput(
         inputId = "odds_toggles",
         label   = "Odds adjustments (select any):",
@@ -540,8 +716,13 @@ ui <- fluidPage(
       h4("Example Applicant Profile"),
       sliderInput("apps", label = "Previous Applications", min = 0, max = 6, value = 0),
       sliderInput("finishes", label = "Previous Finishes", min = 0, max = 5, value = 0),
-      sliderInput("volunteer", label = "Volunteer Points", min = 0, max = 30, value = 0),
-      sliderInput("trailwork", label = "Extra Trailwork Points", min = 0, max = 10, value = 0),
+      sliderInput("volunteer", label = "Volunteer Points (shifts this year)", min = 0, max = 30, value = 0),
+      conditionalPanel(
+        condition = "input.formula_family == 'boost' && input.v_accumulate",
+        sliderInput("volunteer_years", label = "Earlier years volunteering this much (since last reset)",
+                    min = 0, max = 8, value = 0)
+      ),
+      sliderInput("trailwork", label = "Extra Trailwork Points (1 point = 8 hours)", min = 0, max = 10, value = 0),
       h5("Your tickets in the lottery:"),
       verbatimTextOutput("userTickets"),
       hr(),
@@ -618,6 +799,20 @@ ui <- fluidPage(
         )
       ),
       br(),
+      conditionalPanel(
+        condition = "input.wl_rule != 'none'",
+        h3("Waitlist Priority (Caleb's top-of-waitlist rule)"),
+        helpText("1,000 simulated draws on the pool shown above. 'Front of waitlist' is the chance ",
+                 "you're not drawn but land in the priority group. Caleb's numbers: about 75% of ",
+                 "the top waitlist spots end up starting, and about 21% of the race cap runs off the ",
+                 "waitlist (roughly 32 per pool at a 300-runner cap)."),
+        verbatimTextOutput("wlSummary"),
+        fluidRow(
+          column(6, h5("Women (F)"), tableOutput("wlTableW")),
+          column(6, h5("Men (M)"), tableOutput("wlTableM"))
+        )
+      ),
+      br(),
       # Guaranteed-Entry Snapshot (corrected 2026-10-13 -- the prior round put
       # this wellPanel() INSIDE the collapsible "Multi-Year Projection"
       # projectionPanel div, which was self-contradictory: the box's own
@@ -672,6 +867,32 @@ server <- function(input, output, session) {
   # nudging on switch (every one of them now belongs to exactly one
   # family). The observeEvent that used to live here (nudging k_ramp/
   # max_boost on entering "Boosted") is gone; nothing replaced it.
+
+  # "Load a proposal" buttons: set every Boosted slider to Garret's or
+  # Caleb's rules (boost_presets, top of file).
+  apply_preset <- function(p) {
+    updateSliderInput(session, "exp", value = p$exp)
+    updateSliderInput(session, "boost_finish_1", value = p$f1)
+    updateSliderInput(session, "boost_finish_2", value = p$f2)
+    updateSliderInput(session, "boost_finish_3plus", value = p$f3)
+    updateSliderInput(session, "v_per_shift", value = p$v_per_shift)
+    updateSliderInput(session, "v_year_cap", value = p$v_year_cap)
+    updateSliderInput(session, "v_cap", value = p$v_cap)
+    updateSliderInput(session, "t_per_hour", value = p$t_per_hour)
+    updateSliderInput(session, "t_cap", value = p$t_cap)
+    updateCheckboxInput(session, "v_accumulate", value = TRUE)
+  }
+  observeEvent(input$preset_garret, apply_preset(boost_presets$garret))
+  observeEvent(input$preset_caleb, apply_preset(boost_presets$caleb))
+
+  # Shared by base_data() and the example applicant: the Boosted service
+  # boost for given volunteer/trailwork points and banked prior-year boost.
+  boost_service <- function(volunteer, trailwork, v_prior = 0) {
+    apply_service_toggles(volunteer, trailwork, input$odds_toggles, input$formula_family,
+                          v_per_shift = input$v_per_shift, v_year_cap = input$v_year_cap,
+                          v_cap = input$v_cap, t_per_hour = input$t_per_hour,
+                          t_cap = input$t_cap, v_prior = v_prior)
+  }
 
   observeEvent(input$toggleIntro, { shinyjs::toggle(id = "introPanel") })
   # Garret's UI feedback item 3 (2026-10-13): collapsible finish-bonus-ramp
@@ -738,8 +959,10 @@ server <- function(input, output, session) {
         # Same rescale apply_service_toggles() applies for this family in
         # base_data()/userTickets -- v and t each capped -- shown here so
         # the live display always matches what the actual draw uses.
-        v_contrib <- round(pmin(v_sim / input$v_scale, input$v_cap), 2)
-        t_contrib <- round(pmin(t_sim / input$t_scale, input$t_cap), 2)
+        v_year <- pmin(v_sim * input$v_per_shift, input$v_year_cap)
+        v_prior <- if (isTRUE(input$v_accumulate)) v_year * input$volunteer_years else 0
+        v_contrib <- round(pmin(v_year + v_prior, input$v_cap), 2)
+        t_contrib <- round(pmin(t_sim * TRAIL_HOURS_PER_POINT * input$t_per_hour, input$t_cap), 2)
         paste0(exp_val, "^", apps, " * (1 + ", k_val, " + ", v_contrib, " + ", t_contrib, ")")
       }
     )
@@ -859,9 +1082,14 @@ server <- function(input, output, session) {
       Extra_Trailwork_Points = pmin(as.numeric(Extra_Trailwork_Points), 10)
     )
 
-    df$service <- apply_service_toggles(df$Volunteer_Points, df$Extra_Trailwork_Points, input$odds_toggles,
-                                         input$formula_family, input$v_scale, input$t_scale, input$t_cap,
-                                         input$v_cap)
+    v_prior <- 0
+    if (identical(input$formula_family, "boost") && isTRUE(input$v_accumulate) &&
+        all(c("First_Name", "Last_Name") %in% names(df))) {
+      v_prior <- prior_volunteer_boost(df$First_Name, df$Last_Name,
+                                       suppressWarnings(as.integer(input$year_select)),
+                                       input$v_per_shift, input$v_year_cap)
+    }
+    df$service <- boost_service(df$Volunteer_Points, df$Extra_Trailwork_Points, v_prior)
     formula_fn <- build_app_formula(input$formula_family, input$exp, input$mult, input$odds_toggles)
     df$tickets <- formula_fn(df$Previous_Applications, df$k, df$service)
     df
@@ -879,9 +1107,10 @@ server <- function(input, output, session) {
     }
     v_sim <- pmin(input$volunteer, 30)
     t_sim <- pmin(input$trailwork, 10)
-    s_sim <- apply_service_toggles(v_sim, t_sim, input$odds_toggles,
-                                    input$formula_family, input$v_scale, input$t_scale, input$t_cap,
-                                    input$v_cap)
+    v_prior <- if (isTRUE(input$v_accumulate)) {
+      pmin(v_sim * input$v_per_shift, input$v_year_cap) * input$volunteer_years
+    } else 0
+    s_sim <- boost_service(v_sim, t_sim, v_prior)
     formula_fn <- build_app_formula(input$formula_family, input$exp, input$mult, input$odds_toggles)
     round(formula_fn(input$apps, k_sim, s_sim), 2)
   })
@@ -1012,6 +1241,52 @@ server <- function(input, output, session) {
       threshold, year_label, elig_m, input$Nm, elig_w, input$Nw
     )
   })
+
+  # --- Waitlist priority (Caleb's top-of-waitlist rule) ---
+  waitlist_mc <- reactive({
+    req(input$wl_rule != "none")
+    df <- processed_data()
+    out <- list()
+    for (g in c("Female", "Male")) {
+      n_target <- if (g == "Female") input$Nw else input$Nm
+      picks <- max(0, n_target - sum(df$Gender == g & df$SelectionStatus == "Auto-Selected"))
+      d <- df[df$Gender == g & df$SelectionStatus == "Lottery", ]
+      res <- waitlist_priority_mc(d$tickets, d$Previous_Applications, picks, input$wl_rule,
+                                  top_n = max(1, as.integer(input$wl_n)),
+                                  min_apps = as.numeric(input$wl_min_apps))
+      d$p_drawn <- res$p_drawn
+      d$p_prio <- res$p_prio
+      out[[g]] <- list(d = d, sizes = res$sizes)
+    }
+    out
+  })
+
+  output$wlSummary <- renderText({
+    res <- waitlist_mc()
+    lines <- sapply(c("Female", "Male"), function(g) {
+      s <- res[[g]]$sizes
+      sprintf("%-6s front-of-waitlist group: avg %.1f people (10th-90th pct %d-%d); about %.0f expected to start at Caleb's 75%%.",
+              if (g == "Female") "Women" else "Men", mean(s),
+              as.integer(quantile(s, 0.1)), as.integer(quantile(s, 0.9)), 0.75 * mean(s))
+    })
+    paste(lines, collapse = "\n")
+  })
+
+  wl_table <- function(g) {
+    res <- waitlist_mc()
+    res[[g]]$d %>%
+      group_by(`Previous Apps` = Previous_Applications) %>%
+      summarise(
+        N = n(),
+        `Drawn (%)` = round(100 * mean(p_drawn), 1),
+        `Front of waitlist (%)` = round(100 * mean(p_prio), 1),
+        `Drawn or front (%)` = round(100 * mean(p_drawn + p_prio), 1),
+        .groups = "drop"
+      ) %>%
+      as.data.frame()
+  }
+  output$wlTableW <- renderTable(wl_table("Female"), digits = 1)
+  output$wlTableM <- renderTable(wl_table("Male"), digits = 1)
 
   output$avgOddsW <- renderDT({
     df <- assigned_data() %>% filter(Gender == "Female")
