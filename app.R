@@ -1288,34 +1288,32 @@ server <- function(input, output, session) {
   output$wlTableW <- renderTable(wl_table("Female"), digits = 1)
   output$wlTableM <- renderTable(wl_table("Male"), digits = 1)
 
-  output$avgOddsW <- renderDT({
-    df <- assigned_data() %>% filter(Gender == "Female")
+  # Odds summary by previous applications. Odds describe the draw, so the
+  # Avg/Min/Max columns cover only applicants actually in the lottery
+  # (SelectionStatus == "Lottery"). Auto-Selected (pre-selects, guaranteed-
+  # entry rule) and Removed applicants are counted in their own columns
+  # instead -- their hard-set 100% / 0% used to make Max Odds read ~100 in
+  # nearly every row and skew the averages.
+  avg_odds_table <- function(gender) {
+    df <- assigned_data() %>% filter(Gender == gender)
     df$Display_Odds <- df[[display_odds_col()]]
+    stat <- function(f, x) if (length(x) == 0) NA_real_ else round(f(x) * 100, 2)
     avg <- df %>%
       group_by(Previous_Applications) %>%
       summarise(
-        N = n(),
-        `Avg Odds (%)` = round(mean(Display_Odds, na.rm = TRUE) * 100, 2),
-        `Min Odds (%)` = round(min(Display_Odds, na.rm = TRUE) * 100, 2),
-        `Max Odds (%)` = round(max(Display_Odds, na.rm = TRUE) * 100, 2),
+        `In Lottery` = sum(SelectionStatus == "Lottery"),
+        `Avg Odds (%)` = stat(mean, Display_Odds[SelectionStatus == "Lottery"]),
+        `Min Odds (%)` = stat(min,  Display_Odds[SelectionStatus == "Lottery"]),
+        `Max Odds (%)` = stat(max,  Display_Odds[SelectionStatus == "Lottery"]),
+        `Auto-Selected` = sum(SelectionStatus == "Auto-Selected"),
+        Removed = sum(SelectionStatus == "Removed"),
         .groups = "drop") %>%
       rename(`Previous Applications` = Previous_Applications)
+    if (all(avg$Removed == 0)) avg$Removed <- NULL
     datatable(avg, options = list(dom = "t"), rownames = FALSE)
-  })
-  output$avgOddsM <- renderDT({
-    df <- assigned_data() %>% filter(Gender == "Male")
-    df$Display_Odds <- df[[display_odds_col()]]
-    avg <- df %>%
-      group_by(Previous_Applications) %>%
-      summarise(
-        N = n(),
-        `Avg Odds (%)` = round(mean(Display_Odds, na.rm = TRUE) * 100, 2),
-        `Min Odds (%)` = round(min(Display_Odds, na.rm = TRUE) * 100, 2),
-        `Max Odds (%)` = round(max(Display_Odds, na.rm = TRUE) * 100, 2),
-        .groups = "drop") %>%
-      rename(`Previous Applications` = Previous_Applications)
-    datatable(avg, options = list(dom = "t"), rownames = FALSE)
-  })
+  }
+  output$avgOddsW <- renderDT(avg_odds_table("Female"))
+  output$avgOddsM <- renderDT(avg_odds_table("Male"))
 
   output$oddsW <- renderDT({
     df <- assigned_data() %>% filter(Gender == "Female")
@@ -1325,7 +1323,11 @@ server <- function(input, output, session) {
       summarise(N = n(), .groups = "drop") %>%
       mutate(
         tickets_char = formatC(round(tickets,2), format="f", digits=2),
-        odds_percent = formatC(round(100 * Display_Odds,2), format="f", digits=2)
+        # Odds only mean something for applicants in the draw; Auto-Selected
+        # and Removed rows show a dash rather than a hard-set 100 / 0.
+        odds_percent = ifelse(SelectionStatus == "Lottery",
+                              formatC(round(100 * Display_Odds,2), format="f", digits=2),
+                              "\u2014")
       ) %>%
       arrange(as.numeric(tickets_char)) %>%
       select("Tickets" = tickets_char, "N" = N,
@@ -1357,7 +1359,11 @@ server <- function(input, output, session) {
       summarise(N = n(), .groups = "drop") %>%
       mutate(
         tickets_char = formatC(round(tickets,2), format="f", digits=2),
-        odds_percent = formatC(round(100 * Display_Odds,2), format="f", digits=2)
+        # Odds only mean something for applicants in the draw; Auto-Selected
+        # and Removed rows show a dash rather than a hard-set 100 / 0.
+        odds_percent = ifelse(SelectionStatus == "Lottery",
+                              formatC(round(100 * Display_Odds,2), format="f", digits=2),
+                              "\u2014")
       ) %>%
       arrange(as.numeric(tickets_char)) %>%
       select("Tickets" = tickets_char, "N" = N,
