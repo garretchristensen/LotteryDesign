@@ -1,5 +1,15 @@
-There are many ways to weight applicants in the lottery. Here you can pick a weighting formula and see how it would change results using the 2025, 2024, or 2023 High Lonesome data.
-You can also look at synthetic data for 2026 and 2027 built on prediction models. You can see the modeling in a Jupyter notebook here.
+The High Lonesome 100 lottery is a weighted draw: each applicant gets tickets from a formula, and the lottery draws names without replacement, separately for the men's and women's pools. This app shows how the choice of formula changes who gets in. Pick a formula and a year of applicant data, and it calculates every applicant's chance of being drawn.
+
+**What you can do here:**
+- **Use real applicant data** from 2023 through 2026, from the lottery site.
+- **Look ahead** with simulated pools for 2027–2030. These start from the real 2026 pool and add new applicants at 10%, 25% (the recent trend), or 30% a year. Each is one plausible future, not a forecast.
+- **Compare formulas.** *Original* is the formula used for the 2026 lottery. *Boosted* is the formula proposed for 2027. Its buttons load each version that has been proposed, and every setting can be changed.
+- **Try other rules**, such as guaranteed entry after several tries, or moving long-time applicants to the front of the waitlist.
+
+**How to read the results:**
+- Odds are the chance of being **drawn in the lottery**. Pre-selected runners (sponsor, volunteer-lottery, and similar spots) aren't in the draw and don't use lottery spots, so the spot counts exclude them.
+- Waitlist call-ups aren't included in the odds. They add roughly 20 men and 28 women who run each year.
+- The formula only changes *who* is drawn, not *how many*. With the men's pool at about 10% odds and growing 25–30% a year, no formula can shorten the line. It can only decide who waits longest.
 
 **General goals of the lottery:**
 - Equal numbers of men and women
@@ -9,17 +19,27 @@ You can also look at synthetic data for 2026 and 2027 built on prediction models
 - New entrants should have a reasonable chance to run within a couple years
 
 **We award points for:**
+- Previous applications for the race, since your last reset. Running the race resets them, and so do 3 straight years without applying.
+- Previous finishes of the race
 - Volunteer shifts at High Lonesome or Freestone Endurance events
 - Extra volunteer trailwork *beyond* the required hours
-- Previous applications for the race
-- Previous finishes of the race
 
-**The current model is:**
+**The 2026 formula ("Original"):**
 ```
-Tickets = exp^(n + k + 1) + mult * ln(v + t + 1)
+Tickets = 2^(n + k + 1) + 2 * ln(v + t + 1)
 ```
-where:
-- n = Previous Applications
-- k = Finish Multiplier (0 finishes->0, 1f->0.5,  2f->1, 3f->=1.5, 4f or more->0.5)
-- v = Volunteer Points
-- t = Extra Trailwork Points
+- n = previous applications since your last reset (they don't need to be consecutive, but 3 straight years away resets them)
+- k = finish bonus: 0 finishes → 0, 1 → 0.5, 2 → 1, 3 → 1.5, 4 or more → 0.5
+- v = volunteer points
+- t = extra trailwork points
+
+**The proposed formula ("Boosted"):**
+```
+Tickets = b^n * (1 + f + v + t)
+```
+- b sets how much each additional application multiplies your tickets
+- f = finish boost, by number of finishes (e.g. +100% for 1, +50% for 2)
+- v = volunteer boost per shift, capped per year, building up until you reset (the same resets as n)
+- t = trailwork boost per hour, this year only, capped
+
+Everything after the 1 is a percentage boost on the tickets your applications earn: 1 + f + v + t = 2.5 means 150% more tickets.

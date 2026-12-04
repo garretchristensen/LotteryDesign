@@ -4,6 +4,69 @@ Running notes on the lottery-redesign analysis. Newest entry first.
 
 ---
 
+## 2026-12-03 (5) — Projection chart now compares the formulas still in play
+
+The Multi-Year Projection's "Does a steeper formula actually get people in
+faster?" chart was still the September comparison: current vs pure-power
+`3^(n+k)` / `4^(n+k)` (no service credit), neither of which is being
+considered any more. It also fed all three formulas the k and service
+values computed for whichever family the sidebar had selected. It now
+projects Original (2026), Boosted b=2 (Garret's preset) and Boosted b=3
+(Caleb's preset), each with its own k and service terms from the raw
+data. It's independent of the sidebar's formula settings; the pool,
+lottery spots and growth still come from the sidebar.
+
+Persistent first-timer (no finishes or service), men, 2026 pool, 96
+lottery spots, 25% growth, `lottery_projection.R`'s lite projection (no
+call-ups, no dormant reservoir, so lower than `cohort_sim.R`). Cumulative
+chance of having been drawn:
+
+| Year of applying | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Original | 3.8 | 10.1 | 19.5 | 32.5 | 49.1 |
+| Boosted b=2 | 3.7 | 9.9 | 19.2 | 32.1 | 48.8 |
+| Boosted b=3 | 2.6 | 8.5 | 20.4 | 41.6 | 71.5 |
+
+b=2 Boosted is nearly indistinguishable from Original for this person.
+b=3 costs about 1 point in years 1-2 and pays off from year 4 (+9 and
++22 points). `pure_power` remains in `lottery_projection.R` but the app no
+longer uses it.
+
+## 2026-12-03 (4) — The 3-years-away reset already exists for n
+
+Garret: Caleb's "3 straight years without applying" reset applies to
+previous applications generally, not just volunteering (the 12-03 (2)
+checkbox implied the latter). While implementing it, found that
+**production already does this to n.** Comparing each year's system
+`Previous_Applications` with the panel's `gap_since_last` (years since
+the last application), for applicants with panel prior apps > 0:
+
+| gap (years since last app) | 1 | 2 | 3 | 4+ |
+|---|---|---|---|---|
+| 2026: system n = 0 | 1 of 310 | 1 of 62 | 0 of 19 | 16 of 16 |
+| 2025: system n = 0 | 13 of 248 | 1 of 34 | 0 of 10 | 11 of 12 |
+| 2024: system n = 0 | 2 of 159 | 0 of 31 | 2 of 13 | 5 of 5 |
+
+Gap 4 = 3 skipped years. Two skipped years (gap 3) keeps n, and 3+
+skipped years zeroes it, with one exception in 2025. CLAUDE.md's domain
+fact was updated to say so. Garret was unaware it was already being
+done, and dropping it altogether is now on the table.
+
+App change: the checkbox moved to Discrete Rules as "Reset previous
+applications (and banked volunteering) after 3 straight years without
+applying". It works under both formulas. **It's an option only: the
+team hasn't decided (Garret), so it's off by default and no formula or
+preset turns it on.** Also: "Drop log and +1" is now offered only under
+Original; Boosted has no log term, so the option did nothing there.
+`dormancy_prev_apps()` caps n at the number of applications since the
+latest 3+-year gap, using the panel's application history from 2020 on.
+Because production already does this, it only changes the system's
+misses: 4 applicants in 2026 (e.g. applied 2020-21, away 2022-24, back
+2025, still at n = 3 in 2026) and 1 in 2025. Odds still sum to 96/114.
+`intro.md` now lists both resets. (An earlier count in conversation, "24
+2026 applicants affected", was wrong: it used panel prior apps rather
+than the system's n.)
+
 ## 2026-12-03 (3) — 2026 race results added to the panel
 
 Closes the "data gap" from the 2026-12-03 entry. The lottery site's
@@ -58,11 +121,11 @@ simulated years, 121/139 (Caleb's 300 cap minus 2026-sized pre-selects).
 to `runner_id` by same-year name match against `lottery_panel.csv`
 (97-100% per year), so name changes no longer break history. Banked v
 counts only years after the person's last race start (panel `ran`,
-2021-2025) and, with a new checkbox (default on), after any gap of 3+
-years without applying. On 2026 at Caleb's 0.125/shift: 65 applicants
+2021-2025) and, with a new checkbox, after any gap of 3+ years without
+applying (superseded: see 2026-12-03 (4)). On 2026 at Caleb's 0.125/shift: 65 applicants
 had banked v before and 40 after; 29 people lose some, and total banked
-v falls 46.8 to 24.4. The dormancy reset changes nothing yet: no gap of 3+
-years is visible in the panel window. Missed-trailwork-deadline reset not
+v falls 46.8 to 24.4. The dormancy reset changes no one's banked v on
+2026: none of the applicants returning after a long gap had any. Missed-trailwork-deadline reset not
 modelled (no data).
 
 **Caleb defaults:** Boosted opens at b = 3 with his f/v/t values (the

@@ -292,8 +292,8 @@ apply_service_toggles <- function(volunteer, trailwork, toggles, family = "curre
 # build_app_formula(): wraps lottery_projection.R's build_ticket_formula()
 # to also honour the "Drop log and +1 (use integer points)" checkbox, which
 # only makes sense for the "current" family ("boost" doesn't use a log term
-# at all, so the toggle has no effect there; that's intentional, not a bug,
-# and is called out in the UI help text). Keeping this wrapper in app.R
+# at all, so the toggle is only offered while Original is selected -- see the
+# formula_family observer in server()). Keeping this wrapper in app.R
 # (rather than lottery_projection.R) keeps the canonical formulas in that
 # file exactly matching the ones documented in ANALYSIS_LOG.md,
 # uncomplicated by this app-only interactive toggle.
@@ -319,7 +319,9 @@ build_app_formula <- function(family, exp_val, mult_val, toggles) {
 #     and 2026 results aren't in the panel, which doesn't matter for any
 #     data year up to 2026);
 #   - optionally, 3 straight years without applying (Caleb's dormancy
-#     reset), from the panel's application years (2020 on).
+#     reset), from the panel's application years (2020 on). That rule is a
+#     full reset: it also clears previous applications -- see
+#     dormancy_prev_apps().
 # Not modelled: the "missed trailwork deadline" reset (no data). Read once
 # at startup.
 name_key <- function(first, last) {
@@ -348,7 +350,7 @@ person_id <- function(year, key, runner_id = NULL) {
 # spends everything up to and including r's application; with
 # `dormancy`, a gap of 3+ years without applying between applications a
 # and b (b <= data_year) spends everything up to a.
-reset_year <- function(data_year, dormancy = TRUE) {
+reset_year <- function(data_year, dormancy = FALSE) {
   if (is.null(lottery_panel)) return(setNames(numeric(0), character(0)))
   p <- lottery_panel[lottery_panel$year < data_year, ]
   ran <- tapply(p$year[p$ran], paste0("id:", p$runner_id[p$ran]), max)
@@ -365,6 +367,28 @@ reset_year <- function(data_year, dormancy = TRUE) {
     names(out) <- ids
   }
   out
+}
+# dormancy_prev_apps(): Caleb's "3 straight years without applying" reset
+# applied to n. For applicants in `data_year` whose panel application
+# years (2020 on, plus this year) contain a gap of 3+ years, n counts only
+# applications from the end of the latest such gap up to last year -- 0 if
+# they're returning this year. Never raises n above the data's own
+# Previous_Applications (which already reflects race-start resets).
+# Applicants not found in the panel keep their n.
+dormancy_prev_apps <- function(first, last, runner_id, data_year, prev_apps) {
+  if (is.null(lottery_panel) || is.na(data_year) || is.null(first) || is.null(last)) return(prev_apps)
+  pid <- person_id(data_year, name_key(first, last), runner_id)
+  p <- lottery_panel[lottery_panel$year < data_year, ]
+  apps <- split(p$year, paste0("id:", p$runner_id))
+  since <- vapply(apps, function(y) {
+    y <- sort(unique(c(y, data_year)))
+    gap <- which(diff(y) - 1 >= 3)
+    if (length(gap) == 0) return(NA_real_)
+    b <- y[max(gap) + 1]
+    sum(y >= b & y < data_year)
+  }, numeric(1))
+  n_reset <- unname(since[pid])
+  ifelse(is.na(n_reset), prev_apps, pmin(prev_apps, n_reset))
 }
 volunteer_history <- local({
   specs <- list(
@@ -394,7 +418,7 @@ volunteer_history <- local({
 # for simulated years (no names), so those fall back to single-year
 # volunteering.
 prior_volunteer_boost <- function(first, last, data_year, v_per_shift, v_year_cap,
-                                  runner_id = NULL, dormancy = TRUE) {
+                                  runner_id = NULL, dormancy = FALSE) {
   if (is.null(first) || is.null(last) || is.na(data_year)) return(0)
   cut <- reset_year(data_year, dormancy)
   banked <- volunteer_history %>%
@@ -613,9 +637,11 @@ ui <- fluidPage(
               "per-year maximum, then summed, then held to the lifetime ",
               "cap. Earlier years come from the 2022-2026 data files, ",
               "linked to each runner through the lottery site's records. ",
-              "Starting the race resets it (results 2021-2025), and so, ",
-              "if ticked, do 3 straight years without applying. The ",
-              "missed-trailwork-deadline reset isn't modelled (no data). ",
+              "It resets when previous applications do: on starting the ",
+              "race (results 2021-2025) and, if the 3-years-away reset is ",
+              "ticked under Discrete Rules, after 3 straight years without ",
+              "applying. The missed-trailwork-deadline reset isn't ",
+              "modelled (no data). ",
               "Simulated years use this year's volunteering only. 1 ",
               "volunteer point = 1 shift. Caleb/David's per-category values ",
               "(0.10-0.15 base plus add-ons for long, overnight, or ",
@@ -633,10 +659,6 @@ ui <- fluidPage(
         sliderInput("v_year_cap", "Volunteer max boost per year:",
                     min = 0, max = 2, value = 1, step = 0.25),
         checkboxInput("v_accumulate", "Volunteering accumulates across years (until reset)", TRUE),
-        conditionalPanel(
-          condition = "input.v_accumulate",
-          checkboxInput("v_dormancy_reset", "...and also resets after 3 straight years without applying", TRUE)
-        ),
         sliderInput("v_cap", "Volunteer lifetime cap (10 = no cap):",
                     min = 0, max = 10, value = 10, step = 0.25),
         sliderInput("t_per_hour", "Trailwork boost per hour:",
@@ -749,6 +771,20 @@ ui <- fluidPage(
                     FALSE),
       br(),
       checkboxInput("no_firsttime_zero", "Disallow first-time applicants with no finishes", FALSE),
+      # Caleb's proposal (ANALYSIS_LOG.md 2026-12-02): a full reset --
+      # previous applications AND banked volunteering -- after 3 straight
+      # years without applying. Production already applies it to n
+      # (ANALYSIS_LOG.md 2026-12-03 (4)), so on real data this mostly
+      # affects volunteering plus a few applicants the system missed. An
+      # undecided OPTION (Garret, 2026-12-03): off by default under every
+      # formula and preset, so nothing turns it on but the user.
+      checkboxInput("dormancy_reset",
+                    "Option (undecided): reset previous applications and banked volunteering after 3 straight years without applying",
+                    FALSE),
+      helpText("The real lottery already does this to previous applications: in the 2023-2026 ",
+               "data, nearly everyone away 3+ years came back at 0. Ticking it applies the same ",
+               "reset to banked volunteering, and to the few applicants the system missed (4 in ",
+               "2026). Real data years only; uses each runner's application history since 2020."),
       br(),
       # Caleb's "top of the waitlist" idea (ANALYSIS_LOG.md 2026-12-02).
       # Works with either formula; see waitlist_priority_mc().
@@ -921,7 +957,12 @@ ui <- fluidPage(
         tableOutput("autoTierTable"),
         plotOutput("autoTierPlot"),
         br(),
-        h5("Does a steeper formula actually get people in faster? (current vs base-3 vs base-4)"),
+        h5("How fast does a persistent first-timer get in? (Original vs Boosted b=2 vs Boosted b=3)"),
+        helpText("A man who first applies next year, has no finishes, volunteering or trailwork, ",
+                 "and applies every year until drawn. Each formula uses its own settings (2026 ",
+                 "rules; Garret's and Caleb's presets), whatever the sidebar shows. Lottery ",
+                 "spots and growth come from the sidebar. The projection is simplified: ",
+                 "no waitlist call-ups and no dormant applicants returning."),
         plotOutput("convergencePlot")
       )
     )
@@ -972,9 +1013,18 @@ server <- function(input, output, session) {
   observeEvent(input$preset_caleb, apply_preset(boost_presets$caleb))
   # The base slider is shared: Original's production value is 2, and
   # Boosted opens on Caleb's b = 3 (the working design since 2026-12-02;
-  # its other sliders already start at his values).
+  # its other sliders already start at his values). The 3-years-away
+  # reset is deliberately NOT tied to either formula or preset: it's an
+  # undecided option (Garret, 2026-12-03), off unless ticked.
+  #
+  # "Drop log and +1" only means something for Original (Boosted has no
+  # log term), so it's offered only there.
   observeEvent(input$formula_family, {
     updateSliderInput(session, "exp", value = if (input$formula_family == "boost") 3 else 2)
+    ch <- c("Drop trailwork (keep volunteering)" = "drop_trail")
+    if (input$formula_family == "current") ch <- c(ch, "Drop log and +1 (use integer points)" = "no_log")
+    updateCheckboxGroupInput(session, "odds_toggles", choices = ch,
+                             selected = intersect(input$odds_toggles, ch))
   }, ignoreInit = TRUE)
 
   # Shared by base_data() and the example applicant: the Boosted service
@@ -1174,6 +1224,14 @@ server <- function(input, output, session) {
       Extra_Trailwork_Points = pmin(as.numeric(Extra_Trailwork_Points), 10)
     )
 
+    # Caleb's dormancy reset (real years only: simulated pools have no
+    # application history). Applies under either formula.
+    if (isTRUE(input$dormancy_reset) && all(c("First_Name", "Last_Name") %in% names(df))) {
+      df$Previous_Applications <- dormancy_prev_apps(
+        df$First_Name, df$Last_Name, df$runner_id,
+        suppressWarnings(as.integer(input$year_select)), df$Previous_Applications)
+    }
+
     v_prior <- 0
     if (identical(input$formula_family, "boost") && isTRUE(input$v_accumulate) &&
         all(c("First_Name", "Last_Name") %in% names(df))) {
@@ -1181,7 +1239,7 @@ server <- function(input, output, session) {
                                        suppressWarnings(as.integer(input$year_select)),
                                        input$v_per_shift, input$v_year_cap,
                                        runner_id = df$runner_id,
-                                       dormancy = isTRUE(input$v_dormancy_reset))
+                                       dormancy = isTRUE(input$dormancy_reset))
     }
     df$service <- boost_service(df$Volunteer_Points, df$Extra_Trailwork_Points, v_prior)
     formula_fn <- build_app_formula(input$formula_family, input$exp, input$mult, input$odds_toggles)
@@ -1679,25 +1737,52 @@ server <- function(input, output, session) {
                  growth = growth, auto_at = auto_at, pool = "M")
   })
 
-  # Projects THREE FIXED, NAMED formulas (current / base-3 / base-4) --
-  # independent of whatever the sidebar's formula_family/exp/mult controls
-  # happen to be set to -- because this chart's whole point is the specific,
-  # already-documented comparison from ANALYSIS_LOG.md's static-
-  # counterfactuals table: that those three formulas give a persistent
-  # rookie nearly identical odds through year 3, and only diverge from
-  # year 4 onward.
+  # Projects the THREE formulas still under discussion (2026-12-03): the
+  # 2026 production formula, Boosted at b = 2 (Garret's preset) and Boosted
+  # at b = 3 (Caleb's preset) -- fixed, independent of the sidebar's
+  # formula settings, so the chart always shows the same comparison.
+  # (Until 2026-12-03 this compared current vs pure-power 3^(n+k) / 4^(n+k)
+  # from the September analysis, and fed all three the k and service values
+  # computed for whichever family the sidebar had selected.) Each formula
+  # gets its OWN k and service terms from the raw data here. The pool,
+  # previous applications, lottery spots and growth are the sidebar's.
+  seed_groups_for_formula <- function(family, preset = NULL) {
+    df <- base_data() %>% filter(Gender == "Male")
+    if ("Status" %in% names(df)) df <- df %>% filter(Status != "preselect")
+    if (family == "current") {
+      k <- derive_k_from_finishes(df$Previous_Finishes, 3, 0.5, k_cap = 1.5)
+      s <- df$Volunteer_Points + df$Extra_Trailwork_Points
+    } else {
+      k <- derive_k_boosted(df$Previous_Finishes, preset$f1, preset$f2, preset$f3)
+      v_prior <- if (all(c("First_Name", "Last_Name") %in% names(df))) {
+        prior_volunteer_boost(df$First_Name, df$Last_Name,
+                              suppressWarnings(as.integer(input$year_select)),
+                              preset$v_per_shift, preset$v_year_cap,
+                              runner_id = df$runner_id, dormancy = isTRUE(input$dormancy_reset))
+      } else 0
+      s <- apply_service_toggles(df$Volunteer_Points, df$Extra_Trailwork_Points, character(0), "boost",
+                                 v_per_shift = preset$v_per_shift, v_year_cap = preset$v_year_cap,
+                                 v_cap = preset$v_cap, t_per_hour = preset$t_per_hour,
+                                 t_cap = preset$t_cap, v_prior = v_prior)
+    }
+    tibble(n = df$Previous_Applications, k = k, s = s) %>%
+      group_by(n, k, s) %>% summarise(N = n(), .groups = "drop")
+  }
   convergence_projection <- eventReactive(input$runProjection, {
-    seed <- seed_groups_for_projection()
     growth <- as.numeric(input$growth_rate) / 100
     horizon <- min(5, input$years_to_project)
-    fams <- list(
-      "current: 2^(n+k+1)+2log(s+1)" = build_ticket_formula("current", exp_val = 2, mult_val = 2),
-      "base 3:  3^(n+k)"             = build_ticket_formula("pure_power", exp_val = 3),
-      "base 4:  4^(n+k)"             = build_ticket_formula("pure_power", exp_val = 4)
+    specs <- list(
+      "Original (2026): 2^(n+k+1) + 2 ln(v+t+1)" =
+        list(f = build_ticket_formula("current", exp_val = 2, mult_val = 2), family = "current"),
+      "Boosted, b = 2 (Garret): 2^n (1+f+v+t)" =
+        list(f = build_ticket_formula("boost", exp_val = 2), family = "boost", preset = boost_presets$garret),
+      "Boosted, b = 3 (Caleb): 3^n (1+f+v+t)" =
+        list(f = build_ticket_formula("boost", exp_val = 3), family = "boost", preset = boost_presets$caleb)
     )
-    lapply(fams, function(f) {
-      proj <- project_pool(seed, f, n_picks = input$Nm, years = input$years_to_project,
-                            growth = growth, auto_at = Inf, pool = "M")
+    lapply(specs, function(sp) {
+      proj <- project_pool(seed_groups_for_formula(sp$family, sp$preset), sp$f,
+                           n_picks = input$Nm, years = input$years_to_project,
+                           growth = growth, auto_at = Inf, pool = "M")
       persistent_rookie_path(proj, horizon = horizon)
     })
   })
@@ -1736,7 +1821,7 @@ server <- function(input, output, session) {
       geom_point(size = 2) +
       scale_y_continuous(labels = scales::percent_format(accuracy = 1), limits = c(0, 1)) +
       labs(x = "Years of persistently applying", y = "Cumulative chance of getting in",
-           title = "A steeper base barely matters before year 4",
+           title = "Persistent first-timer, men's pool",
            color = "Formula") +
       theme_minimal()
   })

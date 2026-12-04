@@ -92,10 +92,10 @@ calc_group_odds <- function(N, tickets, n_picks) {
 #                 matter once the base gets steep. NOT exposed in the
 #                 sidebar's formula-family selector (removed 2026-11-02 per
 #                 Garret's request to simplify the dashboard to two
-#                 selectable families) -- kept here only because
-#                 app.R's convergence_projection() still calls it directly
-#                 by name for its fixed, already-documented base-3/base-4
-#                 historical comparison chart.
+#                 selectable families). Since 2026-12-03 app.R no longer
+#                 uses it at all (its comparison chart now projects
+#                 Original vs Boosted b=2 vs Boosted b=3); kept for
+#                 reproducing the September analysis.
 #   "boost"       Garret's "boosts" proposal (2026-11-02): exp_val^n * (1 +
 #                 k + s). `exp_val` ("b") controls only how steeply waiting
 #                 time (n) matters. k/v/t are no longer exponents at all --
